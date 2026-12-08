@@ -1,0 +1,54 @@
+{
+  "records": [
+    {
+      "record_id": "VR-20261206-BORO01-1",
+      "furnace_id": "FURNACE-BORO-01",
+      "technique": "cased_overlay",
+      "anneal_zone": "borosilicate_high",
+      "expected_temp_c": 1140.0,
+      "observed_temp_c": 1146.5,
+      "passed": true,
+      "verified_at_min": 480
+    },
+    {
+      "record_id": "VR-20261206-BORO01-2",
+      "furnace_id": "FURNACE-BORO-01",
+      "technique": "cased_overlay",
+      "anneal_zone": "borosilicate_high",
+      "expected_temp_c": 1140.0,
+      "observed_temp_c": 1152.0,
+      "passed": true,
+      "verified_at_min": 495
+    },
+    {
+      "record_id": "VR-20261206-BORO01-3",
+      "furnace_id": "FURNACE-BORO-01",
+      "technique": "cased_overlay",
+      "anneal_zone": "borosilicate_high",
+      "expected_temp_c": 1140.0,
+      "observed_temp_c": 1158.5,
+      "passed": false,
+      "verified_at_min": 510
+    },
+    {
+      "record_id": "VR-20261206-SODA01-1",
+      "furnace_id": "FURNACE-SODA-01",
+      "technique": "free_blown",
+      "anneal_zone": "soda_lime_mid",
+      "expected_temp_c": 1110.0,
+      "observed_temp_c": 1112.0,
+      "passed": true,
+      "verified_at_min": 500
+    },
+    {
+      "record_id": "VR-20261206-LEAD01-1",
+      "furnace_id": "FURNACE-LEAD-01",
+      "technique": "cane_pulling",
+      "anneal_zone": "lead_crystal_low",
+      "expected_temp_c": 1085.0,
+      "observed_temp_c": 1084.0,
+      "passed": true,
+      "verified_at_min": 505
+    }
+  ]
+}

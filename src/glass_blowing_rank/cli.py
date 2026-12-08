@@ -59,6 +59,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval = sub.add_parser("eval", help="Compute offline NDCG@k, MRR, and color-zone coverage")
     p_eval.add_argument("--cases", default=str(DEFAULT_EVAL_PATH), help="Evaluation dataset JSON path")
     p_eval.add_argument("--k", type=int, default=5, help="Ranking cutoff k")
+
+    p_cal = sub.add_parser("calibration", help="Inspect calibration rule, ingest verifications, or verify receipts")
+    cal_sub = p_cal.add_subparsers(dest="calibration_action", required=True)
+    cal_sub.add_parser("state", help="Show active calibration rule and furnace drift telemetry")
+
+    p_cal_ing = cal_sub.add_parser("ingest", help="Ingest furnace verification records from a JSON file")
+    p_cal_ing.add_argument("--file", required=True, help="JSON file containing a 'records' list")
+
+    p_cal_ver = cal_sub.add_parser("verify", help="Verify a calibration receipt from a JSON file")
+    p_cal_ver.add_argument("--file", required=True, help="JSON file containing a receipt object")
     return parser
 
 
@@ -117,6 +127,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                 k=args.k,
                 required_zones=eval_payload.get("required_zones"),
             )
+        elif args.command == "calibration":
+            if args.calibration_action == "state":
+                result = coord.get_calibration_state()
+            elif args.calibration_action == "ingest":
+                payload = load_json_file(args.file)
+                if "records" not in payload:
+                    raise ValueError("verification file must contain a 'records' list")
+                result = coord.ingest_verifications(payload["records"])
+            elif args.calibration_action == "verify":
+                payload = load_json_file(args.file)
+                receipt = payload.get("receipt", payload)
+                result = coord.verify_calibration_receipt(receipt)
+            else:
+                parser.error(f"Unknown calibration action: {args.calibration_action}")
+                return 2
         else:
             parser.error(f"Unknown command: {args.command}")
             return 2

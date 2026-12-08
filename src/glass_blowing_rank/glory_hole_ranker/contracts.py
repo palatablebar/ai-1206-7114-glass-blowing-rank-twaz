@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from ..furnace_calibration.contracts import CalibrationReceipt
 
 
 @dataclass(frozen=True)
@@ -17,6 +20,7 @@ class SoftmaxCalibrationMetrics:
     max_prob: float
     ood_rejected: bool
     ood_reason: str
+    threshold_applied: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -27,6 +31,7 @@ class SoftmaxCalibrationMetrics:
             "max_prob": self.max_prob,
             "ood_rejected": self.ood_rejected,
             "ood_reason": self.ood_reason,
+            "threshold_applied": self.threshold_applied,
         }
 
 
@@ -68,13 +73,14 @@ class RankedFurnaceCandidate:
 
 @dataclass(frozen=True)
 class GloryHoleRankReport:
-    """Full fine-ranking output with cache state and calibration metrics."""
+    """Full fine-ranking output with cache state, calibration metrics, and receipt."""
 
     status: str
     config_hash: str
     cache_hit: bool
     calibration: SoftmaxCalibrationMetrics
     ranked_candidates: tuple[RankedFurnaceCandidate, ...]
+    calibration_receipt: CalibrationReceipt | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -83,4 +89,7 @@ class GloryHoleRankReport:
             "cache_hit": self.cache_hit,
             "calibration": self.calibration.to_dict(),
             "ranked_candidates": [c.to_dict() for c in self.ranked_candidates],
+            "calibration_receipt": (
+                self.calibration_receipt.to_dict() if self.calibration_receipt is not None else None
+            ),
         }

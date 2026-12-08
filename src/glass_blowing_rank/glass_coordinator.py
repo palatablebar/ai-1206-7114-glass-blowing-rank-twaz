@@ -9,6 +9,7 @@ from typing import Any
 
 from .anneal_welford_norm.service import AnnealWelfordNormService
 from .color_zone_div_mix.service import ColorZoneDivMixService
+from .furnace_calibration.service import FurnaceCalibrationService
 from .furnace_ndcg_eval.service import FurnaceNdcgEvalService
 from .furnace_policy_vault.contracts import PolicyMutationResult, PolicyStateSnapshot
 from .furnace_policy_vault.service import FurnacePolicyVaultService
@@ -70,6 +71,8 @@ class GlassCoordinator:
             min_skim_buffer_min=int(initial_policy.get("min_skim_buffer_min", 5)),
         )
         self.journal = GlassRankLogService(self.db)
+        self.calibration = FurnaceCalibrationService(self.db)
+        self.ranker.attach_calibration_service(self.calibration)
         self.policy_vault = FurnacePolicyVaultService(
             self.db,
             initial_policy=initial_policy,
@@ -79,6 +82,28 @@ class GlassCoordinator:
         )
         self.evaluator = FurnaceNdcgEvalService()
         self._sync_diversifier_and_welford(self.policy_vault.get_active_state().policy)
+        self._sync_calibration(self.policy_vault.get_active_state())
+
+    def _sync_calibration(self, state: PolicyStateSnapshot) -> None:
+        """Bind the calibration service to the active threshold-rule version.
+
+        Rebinding with an unchanged (config_hash, rule_version) pair is a no-op,
+        so same-version retries keep their adjudication registry; any threshold
+        rule update evicts all previously issued receipts immediately.
+        """
+        policy = state.policy
+        self.calibration.bind_rule(
+            config_hash=state.config_hash,
+            rule_version=state.version,
+            base_ood_threshold=float(policy.get("ood_energy_threshold", 18.0)),
+            recent_window_min=int(policy.get("calibration_recent_window_min", 240)),
+            min_direct_samples=int(policy.get("calibration_min_direct_samples", 3)),
+            drift_reference_c=float(policy.get("calibration_drift_reference_c", 25.0)),
+            drift_sensitivity=float(policy.get("calibration_drift_sensitivity", 1.0)),
+            failure_tighten_weight=float(policy.get("calibration_failure_tighten_weight", 1.0)),
+            borrow_damping=float(policy.get("calibration_borrow_damping", 0.5)),
+            min_tighten_factor=float(policy.get("calibration_min_tighten_factor", 0.35)),
+        )
 
     def _sync_diversifier_and_welford(self, policy: dict[str, Any]) -> None:
         self.welford = AnnealWelfordNormService(eps=float(policy.get("welford_eps", 1e-8)))
@@ -109,6 +134,7 @@ class GlassCoordinator:
             reason=reason,
         )
         self._sync_diversifier_and_welford(result.policy)
+        self._sync_calibration(self.policy_vault.get_active_state())
         return result
 
     def rollback_policy(
@@ -126,6 +152,7 @@ class GlassCoordinator:
             reason=reason,
         )
         self._sync_diversifier_and_welford(result.policy)
+        self._sync_calibration(self.policy_vault.get_active_state())
         return result
 
     def run_ranking_pipeline(
@@ -137,9 +164,17 @@ class GlassCoordinator:
         record_journal: bool = True,
         export_journal_path: str | Path | None = None,
     ) -> dict[str, Any]:
-        """Execute full 7-stage furnace slot ranking, diversification, and audit logging."""
+        """Execute full 7-stage furnace slot ranking, diversification, and audit logging.
+
+        The fine-rank stage adjudicates against the self-calibrated free-energy
+        threshold and returns a calibration receipt. OOD-rejected requests never
+        enter candidate ranking and are never journalled as selected slots.
+        Retrying the same request under the same policy content reuses the
+        registered adjudication and does not book the ledger twice.
+        """
         active_state = self.policy_vault.get_active_state()
         self._sync_diversifier_and_welford(active_state.policy)
+        self._sync_calibration(active_state)
 
         prep_report = self.ctx_prep.prepare(raw_request, raw_candidates)
         prepared_dicts = [slot.to_dict() for slot in prep_report.prepared_slots]
@@ -147,7 +182,16 @@ class GlassCoordinator:
         welford_report = self.welford.normalize_batch(prepared_dicts)
         z_map = {row.slot_id: row.z_scores for row in welford_report.normalized_rows}
 
-        rank_report = self.ranker.rank(prepared_dicts, z_scores_by_slot=z_map)
+        rank_report = self.ranker.rank(
+            prepared_dicts,
+            z_scores_by_slot=z_map,
+            request_context={
+                "request_id": prep_report.request.request_id,
+                "technique": prep_report.request.technique,
+                "anneal_zone": prep_report.request.required_kiln_type,
+            },
+        )
+        rejected = rank_report.status == "OOD_REJECTED"
         ranked_dicts = [c.to_dict() for c in rank_report.ranked_candidates]
 
         seats = int(total_seats if total_seats is not None else active_state.policy.get("total_seats", 6))
@@ -165,8 +209,9 @@ class GlassCoordinator:
         )
 
         journal_entry_dict: dict[str, Any] | None = None
-        if record_journal:
-            entry = self.journal.append_receipt(
+        journal_duplicate: bool | None = None
+        if record_journal and not rejected:
+            entry, created = self.journal.append_receipt_once(
                 request_id=prep_report.request.request_id,
                 gaffer_name=prep_report.request.gaffer_name,
                 config_hash=active_state.config_hash,
@@ -176,22 +221,46 @@ class GlassCoordinator:
                 blocked_slot_ids=[b.slot_id for b in skim_report.blocked_slots],
             )
             journal_entry_dict = entry.to_dict()
+            journal_duplicate = not created
 
         export_info: dict[str, Any] | None = None
         if export_journal_path is not None:
             export_info = self.journal.export_chain_atomic(export_journal_path)
 
+        receipt = rank_report.calibration_receipt
         return {
             "policy_version": active_state.version,
             "config_hash": active_state.config_hash,
+            "adjudication": receipt.decision if receipt is not None else None,
+            "calibration_receipt": receipt.to_dict() if receipt is not None else None,
             "context_prep": prep_report.to_dict(),
             "welford_norm": welford_report.to_dict(),
             "glory_hole_rank": rank_report.to_dict(),
             "color_zone_diversify": div_schedule.to_dict(),
             "skimming_rerank": skim_report.to_dict(),
             "journal_entry": journal_entry_dict,
+            "journal_duplicate": journal_duplicate,
             "journal_export": export_info,
         }
+
+    def ingest_verifications(self, raw_records: list[dict[str, Any]]) -> dict[str, Any]:
+        """Ingest recent furnace verification records used for threshold self-calibration."""
+        report = self.calibration.ingest_verifications(raw_records)
+        return report.to_dict()
+
+    def get_calibration_state(self) -> dict[str, Any]:
+        """Return the active calibration rule, drift telemetry, and receipt registry size."""
+        self._sync_calibration(self.policy_vault.get_active_state())
+        return self.calibration.get_state().to_dict()
+
+    def verify_calibration_receipt(self, receipt_payload: dict[str, Any]) -> dict[str, Any]:
+        """Verify a calibration receipt against the active threshold-rule version.
+
+        Receipts issued before a threshold-rule update fail verification and
+        therefore cannot be used to confirm furnace slots.
+        """
+        self._sync_calibration(self.policy_vault.get_active_state())
+        return self.calibration.verify_receipt(receipt_payload).to_dict()
 
     def diversify_only(
         self,

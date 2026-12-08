@@ -6,13 +6,17 @@ import decimal
 import hashlib
 import json
 import math
-from typing import Any, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
+from ..furnace_calibration.contracts import DECISION_REJECTED_OOD
 from .contracts import (
     GloryHoleRankReport,
     RankedFurnaceCandidate,
     SoftmaxCalibrationMetrics,
 )
+
+if TYPE_CHECKING:
+    from ..furnace_calibration.service import FurnaceCalibrationService
 
 
 def shifted_logsumexp_softmax(
@@ -75,15 +79,23 @@ class GloryHoleRankerService:
         temperature_tau: float = 1.25,
         ood_energy_threshold: float = 18.0,
         feature_weights: dict[str, float] | None = None,
+        calibration_service: FurnaceCalibrationService | None = None,
     ) -> None:
         self.active_config_hash = str(config_hash)
         self.temperature_tau = float(temperature_tau)
         self.ood_energy_threshold = float(ood_energy_threshold)
         self.feature_weights = dict(feature_weights or self.DEFAULT_WEIGHTS)
+        self._calibration = calibration_service
         self._cache: dict[tuple[str, str], GloryHoleRankReport] = {}
         self.cache_hits = 0
         self.cache_misses = 0
         self.invalidations = 0
+
+    def attach_calibration_service(self, calibration_service: FurnaceCalibrationService) -> None:
+        """Bind the verification-driven calibration service and flush stale rankings."""
+        self._calibration = calibration_service
+        self._cache.clear()
+        self.invalidations += 1
 
     def invalidate_for_config(
         self,
@@ -142,6 +154,7 @@ class GloryHoleRankerService:
         candidates: Sequence[dict[str, Any]],
         z_scores_by_slot: dict[str, dict[str, float]],
         direct_logits: Sequence[float] | None,
+        request_context: Mapping[str, Any] | None,
     ) -> str:
         payload = {
             "tau": self.temperature_tau,
@@ -150,6 +163,10 @@ class GloryHoleRankerService:
             "candidates": candidates,
             "z_scores": z_scores_by_slot,
             "direct_logits": list(direct_logits) if direct_logits is not None else None,
+            "request_context": dict(request_context) if request_context else None,
+            "calibration_rule_version": (
+                self._calibration.rule_version if self._calibration is not None else None
+            ),
         }
         raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -159,8 +176,14 @@ class GloryHoleRankerService:
         candidates: Sequence[dict[str, Any]],
         z_scores_by_slot: dict[str, dict[str, float]] | None = None,
         direct_logits: Sequence[float] | None = None,
+        request_context: Mapping[str, Any] | None = None,
     ) -> GloryHoleRankReport:
-        """Rank candidate furnace slots via shifted LogSumExp Softmax with config-hash cache."""
+        """Rank candidate furnace slots via shifted LogSumExp Softmax with config-hash cache.
+
+        When a calibration service is bound, the OOD adjudication uses the
+        self-calibrated effective threshold and the report carries a
+        CalibrationReceipt. Rejected requests never enter candidate ranking.
+        """
         z_map = z_scores_by_slot or {}
         if not candidates:
             empty_cal = SoftmaxCalibrationMetrics(
@@ -171,6 +194,7 @@ class GloryHoleRankerService:
                 max_prob=0.0,
                 ood_rejected=True,
                 ood_reason="EMPTY_CANDIDATE_POOL",
+                threshold_applied=self.ood_energy_threshold,
             )
             return GloryHoleRankReport(
                 status="EMPTY_CANDIDATES",
@@ -178,9 +202,10 @@ class GloryHoleRankerService:
                 cache_hit=False,
                 calibration=empty_cal,
                 ranked_candidates=(),
+                calibration_receipt=None,
             )
 
-        fp = self._request_fingerprint(candidates, z_map, direct_logits)
+        fp = self._request_fingerprint(candidates, z_map, direct_logits, request_context)
         cache_key = (self.active_config_hash, fp)
         cached = self._cache.get(cache_key)
         if cached is not None:
@@ -191,6 +216,7 @@ class GloryHoleRankerService:
                 cache_hit=True,
                 calibration=cached.calibration,
                 ranked_candidates=cached.ranked_candidates,
+                calibration_receipt=cached.calibration_receipt,
             )
 
         self.cache_misses += 1
@@ -208,39 +234,58 @@ class GloryHoleRankerService:
         free_energy = -self.temperature_tau * lse
         entropy = -math.fsum(p * lp for p, lp in zip(probs, log_probs) if p > 0.0)
         max_prob = max(probs)
-        ood_rejected = free_energy > self.ood_energy_threshold
+
+        receipt = None
+        if self._calibration is not None:
+            ctx = dict(request_context or {})
+            receipt = self._calibration.adjudicate(
+                request_id=str(ctx.get("request_id") or f"ANON-{fp[:12].upper()}"),
+                technique=ctx.get("technique"),
+                anneal_zone=ctx.get("anneal_zone"),
+                furnace_ids=[str(c.get("furnace_id", "UNKNOWN")) for c in candidates],
+                free_energy=free_energy,
+            )
+            ood_rejected = receipt.decision == DECISION_REJECTED_OOD
+            threshold_applied = receipt.effective_threshold
+        else:
+            ood_rejected = free_energy > self.ood_energy_threshold
+            threshold_applied = self.ood_energy_threshold
         ood_reason = "HIGH_FREE_ENERGY_OOD" if ood_rejected else "IN_DISTRIBUTION"
 
-        scored = []
-        for idx, cand in enumerate(candidates):
-            scored.append(
-                {
-                    "cand": cand,
-                    "logit": logits[idx],
-                    "prob": probs[idx],
-                    "log_prob": log_probs[idx],
-                }
-            )
-        scored.sort(key=lambda item: (-item["logit"], str(item["cand"]["slot_id"])))
+        if ood_rejected:
+            # Rejected requests are refused entry into candidate ranking.
+            ranked: tuple[RankedFurnaceCandidate, ...] = ()
+        else:
+            scored = []
+            for idx, cand in enumerate(candidates):
+                scored.append(
+                    {
+                        "cand": cand,
+                        "logit": logits[idx],
+                        "prob": probs[idx],
+                        "log_prob": log_probs[idx],
+                    }
+                )
+            scored.sort(key=lambda item: (-item["logit"], str(item["cand"]["slot_id"])))
 
-        ranked = tuple(
-            RankedFurnaceCandidate(
-                rank=pos,
-                slot_id=str(item["cand"]["slot_id"]),
-                furnace_id=str(item["cand"].get("furnace_id", "UNKNOWN")),
-                anneal_zone=str(item["cand"].get("anneal_zone", "borosilicate_high")),
-                utility_logit=round(item["logit"], 8),
-                calibrated_prob=item["prob"],
-                log_prob=round(item["log_prob"], 8),
-                temp_fit_score=float(item["cand"].get("temp_fit_score", 0.5)),
-                technique_fit_score=float(item["cand"].get("technique_fit_score", 0.5)),
-                last_charge_min=int(item["cand"].get("last_charge_min", 0)),
-                window_start_min=int(item["cand"].get("window_start_min", 0)),
-                window_end_min=int(item["cand"].get("window_end_min", 60)),
-                color_pot_hue=str(item["cand"].get("color_pot_hue", "clear")),
+            ranked = tuple(
+                RankedFurnaceCandidate(
+                    rank=pos,
+                    slot_id=str(item["cand"]["slot_id"]),
+                    furnace_id=str(item["cand"].get("furnace_id", "UNKNOWN")),
+                    anneal_zone=str(item["cand"].get("anneal_zone", "borosilicate_high")),
+                    utility_logit=round(item["logit"], 8),
+                    calibrated_prob=item["prob"],
+                    log_prob=round(item["log_prob"], 8),
+                    temp_fit_score=float(item["cand"].get("temp_fit_score", 0.5)),
+                    technique_fit_score=float(item["cand"].get("technique_fit_score", 0.5)),
+                    last_charge_min=int(item["cand"].get("last_charge_min", 0)),
+                    window_start_min=int(item["cand"].get("window_start_min", 0)),
+                    window_end_min=int(item["cand"].get("window_end_min", 60)),
+                    color_pot_hue=str(item["cand"].get("color_pot_hue", "clear")),
+                )
+                for pos, item in enumerate(scored, start=1)
             )
-            for pos, item in enumerate(scored, start=1)
-        )
 
         calibration = SoftmaxCalibrationMetrics(
             temperature_tau=self.temperature_tau,
@@ -250,6 +295,7 @@ class GloryHoleRankerService:
             max_prob=max_prob,
             ood_rejected=ood_rejected,
             ood_reason=ood_reason,
+            threshold_applied=threshold_applied,
         )
         report = GloryHoleRankReport(
             status="OOD_REJECTED" if ood_rejected else "OK",
@@ -257,6 +303,7 @@ class GloryHoleRankerService:
             cache_hit=False,
             calibration=calibration,
             ranked_candidates=ranked,
+            calibration_receipt=receipt,
         )
         self._cache[cache_key] = report
         return report

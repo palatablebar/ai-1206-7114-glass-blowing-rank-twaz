@@ -18,6 +18,22 @@
   - `end_min < start_min` → 隔离为 `INVERTED_WINDOW`。
 - 区间重叠充要条件：`a_start < b_end and b_start < a_end`。紧邻区间 `[480, 540)` 与 `[540, 630)` 判定为无交集。
 
+### 1.3 `FurnaceVerificationRecord`（验炉记录契约）
+- `record_id: str`：非空验炉记录唯一标识，同时是摄入幂等键；同 `record_id` 重复摄入内容一致记为 `duplicates`，内容不一致拒收为 `CONFLICTING_VERIFICATION_RECORD`。
+- `furnace_id / technique / anneal_zone: str`：热熔炉标识、规范技法与规范温区（复用 §1.1 别名表归一化）。
+- `expected_temp_c / observed_temp_c: float`：验炉期望温度与实测温度（`°C`，物理有效范围 `[400.0, 1800.0]`）；漂移量 `drift_c = observed_temp_c - expected_temp_c`。
+- `passed: bool`：验炉是否通过（兼容 `true/false`、`0/1`、`pass/fail` 等词元）。
+- `verified_at_min: int`：非负整数验炉时刻（分钟）。
+
+### 1.4 `CalibrationReceipt`（校准回执契约）
+- `receipt_id: str`：内容寻址标识，`"RCP-" + receipt_hash[:16]`（大写十六进制）。
+- `request_id / technique / anneal_zone / furnace_ids`：裁决上下文（请求、技法、温区与候选炉集合）。
+- `config_hash / rule_version: str / int`：回执绑定的策略指纹与阈值规则版本（`rule_version` 取活跃策略版本号）。
+- `base_threshold / tighten_factor / effective_threshold: float`：策略基准自由能阈值、收紧系数与生效阈值。
+- `free_energy / decision: float / str`：本批自由能与裁决（`ADMITTED` 或 `REJECTED_OOD`）。
+- `basis: CalibrationBasis`：校准依据（种类、样本数、平均绝对漂移、未通过数、来源记录标识与出处说明）。
+- `receipt_hash: str`：对上述全部内容（不含 `receipt_id` 与自身）的规范 JSON SHA-256 摘要；任何字段被篡改都会导致核验失败。
+
 ## 2. 核心数学公式与数值容限
 
 ### 2.1 Welford 单趟在线归约（`anneal_welford_norm`）
@@ -63,6 +79,41 @@ s_{\text{final}} = b \cdot \big(\alpha + (1 - \alpha) d\big)
   - `EMPTY_PREDICTIONS`：存在正例真值但预测列表为空，记 `NDCG = 0.0, MRR = 0.0` 并计入有效查询分母。
   - `EVALUATED`：存在正例真值且预测非空。
 
+### 2.6 验炉自校自由能阈值与校准回执（`furnace_calibration`）
+近期验炉窗口为 \(W = \{r \mid t_r \ge \max_t t_r - \text{calibration\_recent\_window\_min}\}\)。对校准依据集合 \(R\)（样本数 \(n = |R|\)）：
+\[
+\bar{d} = \frac{1}{n}\sum_{r \in R} |\text{drift}_c^{(r)}|,\qquad
+q = \frac{\#\{\text{未通过}\}}{n}
+\]
+原始收紧系数与借用阻尼定义为：
+\[
+\rho = \frac{1}{1 + s \cdot \bar{d}/d_{\text{ref}} + w_f \cdot q},\qquad
+f = \begin{cases}
+\rho, & \text{直接依据}\\
+1 - (1 - \rho)\cdot\beta, & \text{借用依据（阻尼 } \beta = \text{calibration\_borrow\_damping}\text{）}\\
+1.0, & \text{回退策略基准}
+\end{cases}
+\]
+其中 \(s = \text{calibration\_drift\_sensitivity}\)、\(d_{\text{ref}} = \text{calibration\_drift\_reference\_c}\)、\(w_f = \text{calibration\_failure\_tighten\_weight}\)。最终收紧系数钳位 \(f \leftarrow \min(1, \max(f_{\min}, f))\)（\(f_{\min} = \text{calibration\_min\_tighten\_factor}\)），生效阈值：
+\[
+\theta_{\text{eff}} = \theta_{\text{base}} \cdot f,\qquad
+\text{decision} = \begin{cases}
+\text{REJECTED\_OOD}, & E > \theta_{\text{eff}}\\
+\text{ADMITTED}, & \text{否则}
+\end{cases}
+\]
+校准依据按严格优先级自动借用（少见技法缺少直接验炉记录时由系统判定）：
+1. `DIRECT_TECHNIQUE_RECORDS`：同技法且同候选炉的近期记录数 \(\ge \text{calibration\_min\_direct\_samples}\)；
+2. `BORROWED_FURNACE_RECORDS`：候选炉上任一技法的近期记录（\(\ge 1\)）；
+3. `BORROWED_TECHNIQUE_RECORDS`：同技法在其他炉上的近期记录（\(\ge 1\)）；
+4. `BORROWED_ZONE_RECORDS`：同退火温区的近期记录（\(\ge 1\)）；
+5. `FALLBACK_POLICY_BASE`：无任何近期记录，\(f = 1.0\)。
+
+**一致性与失效不变式**：
+- 同一 `(request_id, technique, anneal_zone, furnace_ids, free_energy, config_hash, rule_version)` 的裁决在回执注册表中幂等，重试返回同一回执（裁决一致）。
+- 阈值规则更新（策略发布/回滚）即重绑 `(config_hash, rule_version)` 并清空注册表；旧回执核验立即返回 `STALE_RULE_VERSION` / `STALE_CONFIG_HASH`，不得用于确认炉位。
+- 台账幂等键为 `(request_id, config_hash)`：同一单在同策略内容下重试不重复记账，返回首次落账条目。
+
 ## 3. 退化与异常原因码
 
 | 状态 / 原因码 | 所属模块 | 触发条件 |
@@ -79,3 +130,8 @@ s_{\text{final}} = b \cdot \big(\alpha + (1 - \alpha) d\big)
 | `STALE_POLICY_VERSION` | `furnace_policy_vault` | 提交 `expected_version != active_version` |
 | `EMPTY_RELEVANT_SET` | `furnace_ndcg_eval` | 评测样本缺少真值映射 |
 | `ALL_NEGATIVE_BUCKET` | `furnace_ndcg_eval` | 评测样本真值全为 0 或负相关 |
+| `CONFLICTING_VERIFICATION_RECORD` | `furnace_calibration` | 同 `record_id` 验炉记录内容不一致 |
+| `MALFORMED_RECEIPT` | `furnace_calibration` | 回执载荷缺失字段或类型不可解析 |
+| `TAMPERED_RECEIPT_HASH` | `furnace_calibration` | 回执内容摘要与声明的 `receipt_hash` / `receipt_id` 不符 |
+| `STALE_RULE_VERSION` | `furnace_calibration` | 回执 `rule_version` 落后于活跃阈值规则版本 |
+| `STALE_CONFIG_HASH` | `furnace_calibration` | 回执 `config_hash` 与活跃策略指纹不符 |

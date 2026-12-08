@@ -25,6 +25,9 @@ ROUTE_MANIFEST: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/policy/rollback", "summary": "Optimistic-locked policy rollback to a historical version"},
     {"method": "POST", "path": "/api/eval/ndcg", "summary": "Offline NDCG@k, MRR, and color-zone coverage evaluation"},
     {"method": "GET", "path": "/api/journal/chain", "summary": "Fetch and verify SHA-256 hash-chained schedule receipts"},
+    {"method": "POST", "path": "/api/calibration/verifications", "summary": "Ingest recent furnace verification records for threshold self-calibration"},
+    {"method": "GET", "path": "/api/calibration/state", "summary": "Inspect active calibration rule, drift telemetry, and receipt registry"},
+    {"method": "POST", "path": "/api/calibration/receipts/verify", "summary": "Verify a calibration receipt against the active threshold-rule version"},
 ]
 
 
@@ -90,11 +93,15 @@ def _make_handler(coordinator: GlassCoordinator) -> type[BaseHTTPRequestHandler]
                     "glory_hole_ranker": coordinator.ranker.cache_stats(),
                     "skimming_age_rerank": coordinator.skimming.cache_stats(),
                     "glass_rank_log": coordinator.journal.cache_stats(),
+                    "furnace_calibration": coordinator.calibration.cache_stats(),
                 }
                 self._send_json(HTTPStatus.OK, state)
                 return
             if path == "/api/journal/chain":
                 self._send_json(HTTPStatus.OK, coordinator.get_journal_chain())
+                return
+            if path == "/api/calibration/state":
+                self._send_json(HTTPStatus.OK, coordinator.get_calibration_state())
                 return
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "NOT_FOUND", "path": path})
 
@@ -197,6 +204,21 @@ def _make_handler(coordinator: GlassCoordinator) -> type[BaseHTTPRequestHandler]
                     if req_zones is not None and not isinstance(req_zones, list):
                         raise BadRequestError("Field 'required_zones' must be a list")
                     result = coordinator.evaluate_cases(cases, k=k, required_zones=req_zones)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+
+                if path == "/api/calibration/verifications":
+                    records = body.get("records")
+                    if not isinstance(records, list):
+                        raise BadRequestError("Field 'records' must be a list")
+                    result = coordinator.ingest_verifications(records)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+
+                if path == "/api/calibration/receipts/verify":
+                    if "receipt" not in body:
+                        raise BadRequestError("Field 'receipt' is required")
+                    result = coordinator.verify_calibration_receipt(body["receipt"])
                     self._send_json(HTTPStatus.OK, result)
                     return
 

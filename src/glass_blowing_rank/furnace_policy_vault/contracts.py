@@ -24,6 +24,13 @@ class FurnacePolicySpec:
     min_skim_buffer_min: int
     zone_weights: dict[str, float]
     feature_weights: dict[str, float]
+    calibration_recent_window_min: int = 240
+    calibration_min_direct_samples: int = 3
+    calibration_drift_reference_c: float = 25.0
+    calibration_drift_sensitivity: float = 1.0
+    calibration_failure_tighten_weight: float = 1.0
+    calibration_borrow_damping: float = 0.5
+    calibration_min_tighten_factor: float = 0.35
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -41,6 +48,13 @@ class FurnacePolicySpec:
             "min_skim_buffer_min": self.min_skim_buffer_min,
             "zone_weights": dict(self.zone_weights),
             "feature_weights": dict(self.feature_weights),
+            "calibration_recent_window_min": self.calibration_recent_window_min,
+            "calibration_min_direct_samples": self.calibration_min_direct_samples,
+            "calibration_drift_reference_c": self.calibration_drift_reference_c,
+            "calibration_drift_sensitivity": self.calibration_drift_sensitivity,
+            "calibration_failure_tighten_weight": self.calibration_failure_tighten_weight,
+            "calibration_borrow_damping": self.calibration_borrow_damping,
+            "calibration_min_tighten_factor": self.calibration_min_tighten_factor,
         }
 
 

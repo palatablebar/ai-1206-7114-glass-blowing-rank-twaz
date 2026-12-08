@@ -78,6 +78,23 @@ class GlassRankLogService:
             "invalidations": self.invalidations,
         }
 
+    @staticmethod
+    def _entry_from_row(row: Mapping[str, Any]) -> ScheduleJournalEntry:
+        return ScheduleJournalEntry(
+            seq_no=int(row["seq_no"]),
+            entry_id=str(row["entry_id"]),
+            request_id=str(row["request_id"]),
+            gaffer_name=str(row["gaffer_name"]),
+            config_hash=str(row["config_hash"]),
+            policy_version=int(row["policy_version"]),
+            selected_slot_ids=tuple(str(s) for s in row["selected_slot_ids"]),
+            zone_quotas={str(k): int(v) for k, v in row["zone_quotas"].items()},
+            blocked_slot_ids=tuple(str(b) for b in row["blocked_slot_ids"]),
+            created_at=str(row["created_at"]),
+            prev_hash=str(row["prev_hash"]),
+            entry_hash=str(row["entry_hash"]),
+        )
+
     def append_receipt(
         self,
         *,
@@ -90,55 +107,77 @@ class GlassRankLogService:
         blocked_slot_ids: Sequence[str] = (),
         created_at: str | None = None,
     ) -> ScheduleJournalEntry:
-        """Append a new hash-chained scheduling receipt and invalidate stale views."""
-        ts = created_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        entry_id = f"JRN-{uuid.uuid4().hex[:12].upper()}"
-        _, prev_hash = self.db.fetch_last_journal_tail()
-        selected_tuple = tuple(str(s) for s in selected_slot_ids)
-        blocked_tuple = tuple(str(b) for b in blocked_slot_ids)
-        quotas_dict = {str(k): int(v) for k, v in zone_quotas.items()}
-        entry_hash = compute_entry_hash(
-            entry_id=entry_id,
+        """Append a hash-chained receipt (idempotent on request_id + config_hash)."""
+        entry, _created = self.append_receipt_once(
             request_id=request_id,
             gaffer_name=gaffer_name,
             config_hash=config_hash,
             policy_version=policy_version,
-            selected_slot_ids=selected_tuple,
-            zone_quotas=quotas_dict,
-            blocked_slot_ids=blocked_tuple,
-            created_at=ts,
-            prev_hash=prev_hash,
+            selected_slot_ids=selected_slot_ids,
+            zone_quotas=zone_quotas,
+            blocked_slot_ids=blocked_slot_ids,
+            created_at=created_at,
         )
-        seq_no = self.db.append_journal_entry(
-            {
-                "entry_id": entry_id,
-                "request_id": request_id,
-                "gaffer_name": gaffer_name,
-                "config_hash": config_hash,
-                "policy_version": int(policy_version),
-                "selected_slot_ids": list(selected_tuple),
-                "zone_quotas": quotas_dict,
-                "blocked_slot_ids": list(blocked_tuple),
-                "created_at": ts,
-                "prev_hash": prev_hash,
-                "entry_hash": entry_hash,
-            }
-        )
-        self._view_cache.clear()
-        return ScheduleJournalEntry(
-            seq_no=seq_no,
-            entry_id=entry_id,
+        return entry
+
+    def append_receipt_once(
+        self,
+        *,
+        request_id: str,
+        gaffer_name: str,
+        config_hash: str,
+        policy_version: int,
+        selected_slot_ids: Sequence[str],
+        zone_quotas: Mapping[str, int],
+        blocked_slot_ids: Sequence[str] = (),
+        created_at: str | None = None,
+    ) -> tuple[ScheduleJournalEntry, bool]:
+        """Append a receipt unless (request_id, config_hash) was already recorded.
+
+        Returns (entry, created). On a same-order same-version retry the
+        originally persisted entry is returned with created=False, so the
+        ledger never records the same scheduling decision twice.
+        """
+        ts = created_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        entry_id = f"JRN-{uuid.uuid4().hex[:12].upper()}"
+        selected_tuple = tuple(str(s) for s in selected_slot_ids)
+        blocked_tuple = tuple(str(b) for b in blocked_slot_ids)
+        quotas_dict = {str(k): int(v) for k, v in zone_quotas.items()}
+
+        def _hash(prev_hash: str) -> str:
+            return compute_entry_hash(
+                entry_id=entry_id,
+                request_id=request_id,
+                gaffer_name=gaffer_name,
+                config_hash=config_hash,
+                policy_version=policy_version,
+                selected_slot_ids=selected_tuple,
+                zone_quotas=quotas_dict,
+                blocked_slot_ids=blocked_tuple,
+                created_at=ts,
+                prev_hash=prev_hash,
+            )
+
+        entry_fields = {
+            "entry_id": entry_id,
+            "request_id": request_id,
+            "gaffer_name": gaffer_name,
+            "config_hash": config_hash,
+            "policy_version": int(policy_version),
+            "selected_slot_ids": list(selected_tuple),
+            "zone_quotas": quotas_dict,
+            "blocked_slot_ids": list(blocked_tuple),
+            "created_at": ts,
+        }
+        row, created = self.db.append_journal_entry_idempotent(
             request_id=request_id,
-            gaffer_name=gaffer_name,
             config_hash=config_hash,
-            policy_version=int(policy_version),
-            selected_slot_ids=selected_tuple,
-            zone_quotas=quotas_dict,
-            blocked_slot_ids=blocked_tuple,
-            created_at=ts,
-            prev_hash=prev_hash,
-            entry_hash=entry_hash,
+            entry_fields=entry_fields,
+            hash_fn=_hash,
         )
+        if created:
+            self._view_cache.clear()
+        return self._entry_from_row(row), created
 
     def _load_entries(self) -> list[ScheduleJournalEntry]:
         rows = self.db.fetch_journal_entries()

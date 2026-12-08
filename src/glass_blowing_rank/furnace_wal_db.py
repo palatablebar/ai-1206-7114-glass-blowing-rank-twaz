@@ -142,6 +142,21 @@ class FurnaceWalDb:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS furnace_verifications (
+                    record_id TEXT PRIMARY KEY,
+                    furnace_id TEXT NOT NULL,
+                    technique TEXT NOT NULL,
+                    anneal_zone TEXT NOT NULL,
+                    expected_temp_c REAL NOT NULL,
+                    observed_temp_c REAL NOT NULL,
+                    passed INTEGER NOT NULL,
+                    verified_at_min INTEGER NOT NULL,
+                    ingested_at TEXT NOT NULL
+                )
+                """
+            )
 
     def fetch_active_policy_row(self) -> dict[str, Any] | None:
         """Return the currently active policy metadata and payload, or None if uninitialized."""
@@ -305,41 +320,22 @@ class FurnaceWalDb:
                 "created_at": str(row["created_at"]),
             }
 
-    def append_journal_entry(self, entry: dict[str, Any]) -> int:
-        """Append a pre-hashed schedule receipt to SQLite and return its sequence number."""
-        with self.immediate_tx() as conn:
-            cur = conn.execute(
-                """
-                INSERT INTO schedule_journal (
-                    entry_id, request_id, gaffer_name, config_hash, policy_version,
-                    selected_json, quotas_json, blocked_json, created_at, prev_hash, entry_hash
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    entry["entry_id"],
-                    entry["request_id"],
-                    entry["gaffer_name"],
-                    entry["config_hash"],
-                    entry["policy_version"],
-                    canonical_json(entry["selected_slot_ids"]),
-                    canonical_json(entry["zone_quotas"]),
-                    canonical_json(entry["blocked_slot_ids"]),
-                    entry["created_at"],
-                    entry["prev_hash"],
-                    entry["entry_hash"],
-                ),
-            )
-            return int(cur.lastrowid)
-
-    def fetch_last_journal_tail(self) -> tuple[int, str]:
-        """Return (last_seq_no, last_entry_hash) or (0, genesis_zeros) if empty."""
-        with self.read_conn() as conn:
-            row = conn.execute(
-                "SELECT seq_no, entry_hash FROM schedule_journal ORDER BY seq_no DESC LIMIT 1"
-            ).fetchone()
-            if row is None:
-                return 0, "0" * 64
-            return int(row["seq_no"]), str(row["entry_hash"])
+    @staticmethod
+    def _journal_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "seq_no": int(row["seq_no"]),
+            "entry_id": str(row["entry_id"]),
+            "request_id": str(row["request_id"]),
+            "gaffer_name": str(row["gaffer_name"]),
+            "config_hash": str(row["config_hash"]),
+            "policy_version": int(row["policy_version"]),
+            "selected_slot_ids": json.loads(row["selected_json"]),
+            "zone_quotas": json.loads(row["quotas_json"]),
+            "blocked_slot_ids": json.loads(row["blocked_json"]),
+            "created_at": str(row["created_at"]),
+            "prev_hash": str(row["prev_hash"]),
+            "entry_hash": str(row["entry_hash"]),
+        }
 
     def fetch_journal_entries(self) -> list[dict[str, Any]]:
         """Return all journal entries ordered by seq_no ascending."""
@@ -352,20 +348,135 @@ class FurnaceWalDb:
                 ORDER BY seq_no ASC
                 """
             ).fetchall()
-            return [
-                {
-                    "seq_no": int(r["seq_no"]),
-                    "entry_id": str(r["entry_id"]),
-                    "request_id": str(r["request_id"]),
-                    "gaffer_name": str(r["gaffer_name"]),
-                    "config_hash": str(r["config_hash"]),
-                    "policy_version": int(r["policy_version"]),
-                    "selected_slot_ids": json.loads(r["selected_json"]),
-                    "zone_quotas": json.loads(r["quotas_json"]),
-                    "blocked_slot_ids": json.loads(r["blocked_json"]),
-                    "created_at": str(r["created_at"]),
-                    "prev_hash": str(r["prev_hash"]),
-                    "entry_hash": str(r["entry_hash"]),
-                }
-                for r in rows
-            ]
+            return [self._journal_row_to_dict(r) for r in rows]
+
+    def append_journal_entry_idempotent(
+        self,
+        *,
+        request_id: str,
+        config_hash: str,
+        entry_fields: dict[str, Any],
+        hash_fn: Any,
+    ) -> tuple[dict[str, Any], bool]:
+        """Insert a journal receipt unless (request_id, config_hash) is already recorded.
+
+        The (request_id, config_hash) pair is the scheduling idempotency key: a
+        retry of the same order under the same policy content returns the
+        originally persisted entry and never books the ledger twice. The
+        prev_hash tail link and entry hash are finalized inside one
+        BEGIN IMMEDIATE transaction so concurrent appends cannot fork the chain.
+        Returns (entry_dict, created).
+        """
+        with self.immediate_tx() as conn:
+            existing = conn.execute(
+                """
+                SELECT seq_no, entry_id, request_id, gaffer_name, config_hash, policy_version,
+                       selected_json, quotas_json, blocked_json, created_at, prev_hash, entry_hash
+                FROM schedule_journal
+                WHERE request_id = ? AND config_hash = ?
+                ORDER BY seq_no ASC
+                LIMIT 1
+                """,
+                (request_id, config_hash),
+            ).fetchone()
+            if existing is not None:
+                return self._journal_row_to_dict(existing), False
+
+            tail = conn.execute(
+                "SELECT entry_hash FROM schedule_journal ORDER BY seq_no DESC LIMIT 1"
+            ).fetchone()
+            prev_hash = str(tail["entry_hash"]) if tail is not None else "0" * 64
+            entry_hash = str(hash_fn(prev_hash))
+            cur = conn.execute(
+                """
+                INSERT INTO schedule_journal (
+                    entry_id, request_id, gaffer_name, config_hash, policy_version,
+                    selected_json, quotas_json, blocked_json, created_at, prev_hash, entry_hash
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    entry_fields["entry_id"],
+                    entry_fields["request_id"],
+                    entry_fields["gaffer_name"],
+                    entry_fields["config_hash"],
+                    entry_fields["policy_version"],
+                    canonical_json(entry_fields["selected_slot_ids"]),
+                    canonical_json(entry_fields["zone_quotas"]),
+                    canonical_json(entry_fields["blocked_slot_ids"]),
+                    entry_fields["created_at"],
+                    prev_hash,
+                    entry_hash,
+                ),
+            )
+            row = {
+                "seq_no": int(cur.lastrowid),
+                **entry_fields,
+                "prev_hash": prev_hash,
+                "entry_hash": entry_hash,
+            }
+            return row, True
+
+    def insert_verification_if_absent(self, record: dict[str, Any]) -> bool:
+        """Insert one furnace verification record; return False when record_id exists."""
+        with self.immediate_tx() as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO furnace_verifications (
+                    record_id, furnace_id, technique, anneal_zone,
+                    expected_temp_c, observed_temp_c, passed, verified_at_min, ingested_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["record_id"],
+                    record["furnace_id"],
+                    record["technique"],
+                    record["anneal_zone"],
+                    float(record["expected_temp_c"]),
+                    float(record["observed_temp_c"]),
+                    1 if record["passed"] else 0,
+                    int(record["verified_at_min"]),
+                    str(record["ingested_at"]),
+                ),
+            )
+            return cur.rowcount > 0
+
+    @staticmethod
+    def _verification_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "record_id": str(row["record_id"]),
+            "furnace_id": str(row["furnace_id"]),
+            "technique": str(row["technique"]),
+            "anneal_zone": str(row["anneal_zone"]),
+            "expected_temp_c": float(row["expected_temp_c"]),
+            "observed_temp_c": float(row["observed_temp_c"]),
+            "passed": bool(row["passed"]),
+            "verified_at_min": int(row["verified_at_min"]),
+            "ingested_at": str(row["ingested_at"]),
+        }
+
+    def fetch_verification_by_id(self, record_id: str) -> dict[str, Any] | None:
+        """Return one verification record by primary key, or None."""
+        with self.read_conn() as conn:
+            row = conn.execute(
+                """
+                SELECT record_id, furnace_id, technique, anneal_zone,
+                       expected_temp_c, observed_temp_c, passed, verified_at_min, ingested_at
+                FROM furnace_verifications
+                WHERE record_id = ?
+                """,
+                (record_id,),
+            ).fetchone()
+            return self._verification_row_to_dict(row) if row is not None else None
+
+    def fetch_verifications(self) -> list[dict[str, Any]]:
+        """Return all persisted furnace verification records ordered by verification time."""
+        with self.read_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT record_id, furnace_id, technique, anneal_zone,
+                       expected_temp_c, observed_temp_c, passed, verified_at_min, ingested_at
+                FROM furnace_verifications
+                ORDER BY verified_at_min ASC, record_id ASC
+                """
+            ).fetchall()
+            return [self._verification_row_to_dict(r) for r in rows]

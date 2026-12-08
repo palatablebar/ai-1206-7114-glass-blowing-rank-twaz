@@ -11,6 +11,13 @@
   "decay_lambda": 0.008,
   "decay_alpha": 0.35,
   "min_skim_buffer_min": 5,
+  "calibration_recent_window_min": 240,
+  "calibration_min_direct_samples": 3,
+  "calibration_drift_reference_c": 25.0,
+  "calibration_drift_sensitivity": 1.0,
+  "calibration_failure_tighten_weight": 1.0,
+  "calibration_borrow_damping": 0.5,
+  "calibration_min_tighten_factor": 0.35,
   "zone_weights": {
     "borosilicate_high": 0.45,
     "soda_lime_mid": 0.35,

@@ -15,6 +15,7 @@
 - `glory_hole_ranker`：基于局部极值平移 LogSumExp 与温度缩放 Softmax 完成精排校准，输出自由能与置信诊断，并绑定 `config_hash` 缓存。
 - `color_zone_div_mix`：结合最大余额法保证退火温区（`borosilicate_high` / `soda_lime_mid` / `lead_crystal_low`）席位配额守恒，使用滑窗打散防止同温区连续霸屏。
 - `skimming_age_rerank`：依据严格半开清炉换料区间 `[start, end)` 剔除停炉维护重叠工位，按余温静置时间计算临期衰减加权，并锁定逐样本掩码以维持单条与混长拼批推理一致。
+- `furnace_calibration`：按近期验炉记录自校自由能阈值（炉温漂移收紧放行），少见技法缺少验炉记录时按 炉→技法→温区 优先级阻尼借用校准依据；精排接口随裁决返回防篡改校准回执，阈值规则更新后旧回执立即失效，同一单同版本重试裁决一致且台账不重复记账。
 - `furnace_policy_vault`：依托 SQLite WAL 与 `BEGIN IMMEDIATE` 事务乐观锁执行策略发布与回滚，拒绝过期版本提交，更新 `config_hash` 并同步失效下游缓存。
 - `glass_rank_log`：以 SHA-256 哈希链持久化排程凭证台账，支持全链完整性核验与 `fsync + os.replace` 原子 JSON 导出。
 - `furnace_ndcg_eval`：离线计算 `NDCG@k`、`MRR` 与退火温区覆盖率，显式拆分 `EMPTY_RELEVANT_SET` 与 `ALL_NEGATIVE_BUCKET` 评估桶。
@@ -42,6 +43,11 @@ PYTHONPATH=src python3 -m glass_blowing_rank.cli rank --export-journal /tmp/glas
 # 查看 / 发布 / 回滚策略
 PYTHONPATH=src python3 -m glass_blowing_rank.cli policy state
 
+# 查看校准规则状态 / 摄入验炉记录 / 核验校准回执
+PYTHONPATH=src python3 -m glass_blowing_rank.cli calibration state
+PYTHONPATH=src python3 -m glass_blowing_rank.cli calibration ingest --file sample_data/furnace_verifications.json
+PYTHONPATH=src python3 -m glass_blowing_rank.cli calibration verify --file receipt.json
+
 # 运行离线评估
 PYTHONPATH=src python3 -m glass_blowing_rank.cli eval --k 5
 ```
@@ -66,6 +72,9 @@ PYTHONPATH=src python3 -m glass_blowing_rank.server --host 0.0.0.0 --port 8000
 - `POST /api/policy/rollback`
 - `POST /api/eval/ndcg`
 - `GET /api/journal/chain`
+- `POST /api/calibration/verifications`
+- `GET /api/calibration/state`
+- `POST /api/calibration/receipts/verify`
 
 ## Docker 运行
 

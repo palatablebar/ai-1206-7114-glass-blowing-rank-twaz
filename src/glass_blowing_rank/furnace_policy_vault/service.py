@@ -44,6 +44,13 @@ def validate_policy_dict(raw: dict[str, Any]) -> FurnacePolicySpec:
     decay_lambda = float(raw.get("decay_lambda", 0.008))
     decay_alpha = float(raw.get("decay_alpha", 0.35))
     min_buffer = int(raw.get("min_skim_buffer_min", 5))
+    cal_recent_window = int(raw.get("calibration_recent_window_min", 240))
+    cal_min_direct = int(raw.get("calibration_min_direct_samples", 3))
+    cal_drift_ref = float(raw.get("calibration_drift_reference_c", 25.0))
+    cal_sensitivity = float(raw.get("calibration_drift_sensitivity", 1.0))
+    cal_failure_weight = float(raw.get("calibration_failure_tighten_weight", 1.0))
+    cal_damping = float(raw.get("calibration_borrow_damping", 0.5))
+    cal_min_factor = float(raw.get("calibration_min_tighten_factor", 0.35))
 
     if tau <= 0.0 or not math.isfinite(tau):
         raise PolicyValidationError(f"temperature_tau must be > 0, got {tau}")
@@ -61,6 +68,22 @@ def validate_policy_dict(raw: dict[str, Any]) -> FurnacePolicySpec:
         raise PolicyValidationError(f"decay_alpha must be in [0, 1], got {decay_alpha}")
     if min_buffer < 0:
         raise PolicyValidationError("min_skim_buffer_min must be >= 0")
+    if cal_recent_window < 1:
+        raise PolicyValidationError("calibration_recent_window_min must be >= 1")
+    if cal_min_direct < 1:
+        raise PolicyValidationError("calibration_min_direct_samples must be >= 1")
+    if cal_drift_ref <= 0.0 or not math.isfinite(cal_drift_ref):
+        raise PolicyValidationError(f"calibration_drift_reference_c must be > 0, got {cal_drift_ref}")
+    if cal_sensitivity < 0.0 or not math.isfinite(cal_sensitivity):
+        raise PolicyValidationError("calibration_drift_sensitivity must be >= 0")
+    if cal_failure_weight < 0.0 or not math.isfinite(cal_failure_weight):
+        raise PolicyValidationError("calibration_failure_tighten_weight must be >= 0")
+    if not (0.0 <= cal_damping <= 1.0):
+        raise PolicyValidationError(f"calibration_borrow_damping must be in [0, 1], got {cal_damping}")
+    if not (0.0 < cal_min_factor <= 1.0):
+        raise PolicyValidationError(
+            f"calibration_min_tighten_factor must be in (0, 1], got {cal_min_factor}"
+        )
 
     raw_zones = raw.get("zone_weights")
     if not isinstance(raw_zones, dict) or not raw_zones:
@@ -94,6 +117,13 @@ def validate_policy_dict(raw: dict[str, Any]) -> FurnacePolicySpec:
         min_skim_buffer_min=min_buffer,
         zone_weights=zone_weights,
         feature_weights=feature_weights,
+        calibration_recent_window_min=cal_recent_window,
+        calibration_min_direct_samples=cal_min_direct,
+        calibration_drift_reference_c=cal_drift_ref,
+        calibration_drift_sensitivity=cal_sensitivity,
+        calibration_failure_tighten_weight=cal_failure_weight,
+        calibration_borrow_damping=cal_damping,
+        calibration_min_tighten_factor=cal_min_factor,
     )
 
 
