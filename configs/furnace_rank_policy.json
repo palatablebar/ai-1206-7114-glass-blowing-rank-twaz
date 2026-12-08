@@ -1,0 +1,26 @@
+{
+  "policy_name": "studio-autumn-glory-hole-policy",
+  "temperature_tau": 1.25,
+  "welford_eps": 1e-8,
+  "ood_energy_threshold": 18.0,
+  "total_seats": 6,
+  "window_size": 3,
+  "max_per_window": 1,
+  "max_consecutive": 1,
+  "diversity_penalty": 0.15,
+  "decay_lambda": 0.008,
+  "decay_alpha": 0.35,
+  "min_skim_buffer_min": 5,
+  "zone_weights": {
+    "borosilicate_high": 0.45,
+    "soda_lime_mid": 0.35,
+    "lead_crystal_low": 0.20
+  },
+  "feature_weights": {
+    "thermal_stability": 1.4,
+    "residual_heat": 1.1,
+    "temp_fit": 1.6,
+    "technique_fit": 1.2,
+    "prior_logit": 0.85
+  }
+}

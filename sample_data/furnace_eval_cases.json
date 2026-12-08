@@ -1,0 +1,63 @@
+{
+  "k": 5,
+  "required_zones": ["borosilicate_high", "soda_lime_mid", "lead_crystal_low"],
+  "cases": [
+    {
+      "query_id": "EVAL-Q-01-BORO-CASED",
+      "predictions": [
+        {"slot_id": "SLOT-GH1-A", "anneal_zone": "borosilicate_high"},
+        {"slot_id": "SLOT-GH2-A", "anneal_zone": "soda_lime_mid"},
+        {"slot_id": "SLOT-GH3-A", "anneal_zone": "lead_crystal_low"},
+        {"slot_id": "SLOT-GH1-C", "anneal_zone": "borosilicate_high"},
+        {"slot_id": "SLOT-GH2-B", "anneal_zone": "soda_lime_mid"}
+      ],
+      "ground_truth": {
+        "SLOT-GH1-A": 3,
+        "SLOT-GH1-C": 2,
+        "SLOT-GH2-A": 2,
+        "SLOT-GH3-A": 1,
+        "SLOT-GH2-B": 0
+      }
+    },
+    {
+      "query_id": "EVAL-Q-02-SODA-MOLD",
+      "predictions": [
+        {"slot_id": "SLOT-GH2-B", "anneal_zone": "soda_lime_mid"},
+        {"slot_id": "SLOT-GH2-A", "anneal_zone": "soda_lime_mid"},
+        {"slot_id": "SLOT-GH3-B", "anneal_zone": "lead_crystal_low"}
+      ],
+      "ground_truth": {
+        "SLOT-GH2-A": 3,
+        "SLOT-GH2-B": 2,
+        "SLOT-GH3-B": 1
+      }
+    },
+    {
+      "query_id": "EVAL-Q-03-EMPTY-REL",
+      "predictions": [
+        {"slot_id": "SLOT-GH1-A", "anneal_zone": "borosilicate_high"}
+      ],
+      "ground_truth": {}
+    },
+    {
+      "query_id": "EVAL-Q-04-ALL-NEGATIVE",
+      "predictions": [
+        {"slot_id": "SLOT-GH1-B", "anneal_zone": "borosilicate_high"},
+        {"slot_id": "SLOT-GH3-B", "anneal_zone": "lead_crystal_low"}
+      ],
+      "ground_truth": {
+        "SLOT-GH1-B": 0,
+        "SLOT-GH3-B": 0,
+        "SLOT-GH4-MAINT": 0
+      }
+    },
+    {
+      "query_id": "EVAL-Q-05-EMPTY-PRED",
+      "predictions": [],
+      "ground_truth": {
+        "SLOT-GH1-A": 3,
+        "SLOT-GH2-A": 1
+      }
+    }
+  ]
+}

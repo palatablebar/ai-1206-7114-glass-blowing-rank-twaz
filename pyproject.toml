@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "glass-blowing-rank"
+version = "0.1.0"
+description = "Hot glass blowing workshop furnace slot ranking, annealing color-zone diversification, and skimming window age-decay reranking"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]

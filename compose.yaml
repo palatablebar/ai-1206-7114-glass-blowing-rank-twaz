@@ -1,0 +1,16 @@
+services:
+  glass-blowing-rank:
+    build: .
+    container_name: glass-blowing-rank-7114
+    ports:
+      - "19614:8000"
+    environment:
+      PYTHONPATH: /app/src
+      GLASS_RANK_DB: /app/data/glass_blowing_rank.sqlite3
+      GLASS_RANK_POLICY: /app/configs/furnace_rank_policy.json
+      GLASS_RANK_SEED: /app/configs/glory_hole_seed.json
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3

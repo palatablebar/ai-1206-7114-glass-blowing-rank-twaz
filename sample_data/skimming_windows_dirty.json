@@ -1,0 +1,57 @@
+{
+  "reference_time_min": 600,
+  "maintenance_windows": [
+    {
+      "window_id": "WIN-TOUCH-START",
+      "furnace_id": "F-BORO-101",
+      "start_min": 540,
+      "end_min": 600,
+      "operation": "batch_charging"
+    },
+    {
+      "window_id": "WIN-TOUCH-END",
+      "furnace_id": "F-BORO-101",
+      "start_min": 675,
+      "end_min": 720,
+      "operation": "slag_skimming"
+    },
+    {
+      "window_id": "WIN-OVERLAP-104",
+      "furnace_id": "F-BORO-104",
+      "start_min": 650,
+      "end_min": 700,
+      "operation": "cullet_skimming"
+    },
+    {
+      "window_id": "WIN-DEGENERATE-ZERO",
+      "furnace_id": "F-SODA-102",
+      "start_min": 620,
+      "end_min": 620,
+      "operation": "noop_marker"
+    },
+    {
+      "window_id": "WIN-INVERTED-BAD",
+      "furnace_id": "F-LEAD-103",
+      "start_min": 640,
+      "end_min": 610,
+      "operation": "corrupted_log"
+    }
+  ],
+  "mixed_batch_requests": [
+    {
+      "batch_item_id": "BATCH-SHORT-1",
+      "reference_time_min": 600,
+      "slot_ids": ["DIRTY-SLOT-01"]
+    },
+    {
+      "batch_item_id": "BATCH-MEDIUM-3",
+      "reference_time_min": 600,
+      "slot_ids": ["DIRTY-SLOT-01", "DIRTY-SLOT-02", "DIRTY-SLOT-03"]
+    },
+    {
+      "batch_item_id": "BATCH-LONG-4",
+      "reference_time_min": 600,
+      "slot_ids": ["DIRTY-SLOT-01", "DIRTY-SLOT-02", "DIRTY-SLOT-03", "DIRTY-SLOT-04"]
+    }
+  ]
+}
